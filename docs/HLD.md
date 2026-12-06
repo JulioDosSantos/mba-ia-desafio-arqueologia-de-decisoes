@@ -23,7 +23,7 @@ Do ponto de vista técnico, a arquitetura atual prioriza:
 
 ## 2. Arquitetura geral
 
-A aplicação opera como um **monólito modular Laravel 10 (PHP 8.2)** executado em containers (AWS ECS/Fargate em produção, segundo a [ADR-006](./adrs/ADR-006-migracao-de-vps-para-aws.md), e Docker Compose em desenvolvimento local). Uma única base de código alimenta três processos distintos:
+A aplicação opera como um **monólito modular Laravel 10 (PHP 8.2)**. O Docker Compose descreve o ambiente de desenvolvimento. A [ADR-006](./adrs/ADR-006-migracao-de-vps-para-aws.md) registra a migração para a AWS com balanceador de carga, RDS e ElastiCache. Três processos compartilham a mesma base de código:
 
 1. **Aplicação Web/API (`app` — PHP-FPM atrás do `nginx`):** serve o painel web em Blade ([ADR-001](./adrs/ADR-001-monolito-laravel-com-blade-server-side.md)) e a API REST `/api/v1` autenticada por Sanctum ([ADR-005](./adrs/ADR-005-api-rest-v1-com-laravel-sanctum.md)).
 2. **Worker de Filas (`worker`):** executa `php artisan queue:work redis --queue=notificacoes,default --tries=3 --timeout=60`, consumindo jobs assíncronos de envio de lembretes ([ADR-003](./adrs/ADR-003-lembretes-assincronos-com-redis-e-worker.md)).
@@ -33,8 +33,8 @@ Os serviços de dados e integrações que sustentam o monólito são:
 
 - **PostgreSQL 16 (RDS em produção):** banco relacional único no schema `public`, com todas as entidades operacionais particionadas logicamente por `tenant_id` ([ADR-010](./adrs/ADR-010-migracao-para-schema-unico-com-tenant-id.md)).
 - **Redis 7 (ElastiCache em produção):** armazena sessões HTTP (`SESSION_DRIVER=redis`, [ADR-008](./adrs/ADR-008-sessoes-http-no-redis.md)), filas de jobs (`QUEUE_CONNECTION=redis`, [ADR-003](./adrs/ADR-003-lembretes-assincronos-com-redis-e-worker.md)) e cache/locks do agendador.
-- **Amazon S3 (`s3mock` em desenvolvimento):** armazena anexos clínicos (exames, receitas, documentos) em bucket privado, servidos por URLs pré-assinadas temporárias ([ADR-007](./adrs/ADR-007-anexos-no-amazon-s3-com-urls-pre-assinadas.md)).
-- **Integrações externas:** Meta WhatsApp Cloud API (canal primário de lembretes), Twilio SMS API (canal de fallback, [ADR-004](./adrs/ADR-004-abstracao-de-canais-e-sms-via-twilio.md), [ADR-013](./adrs/ADR-013-whatsapp-cloud-api-com-fallback-para-sms.md)) e Sentry (monitoramento de exceções).
+- **Armazenamento de anexos:** o Amazon S3 mantém os arquivos clínicos em um bucket privado. Em desenvolvimento, o serviço `s3` do Compose usa Adobe S3Mock na porta 9090. A aplicação gera URLs pré-assinadas para ambos os ambientes ([ADR-007](./adrs/ADR-007-anexos-no-amazon-s3-com-urls-pre-assinadas.md)).
+- **Integrações externas:** Meta WhatsApp Cloud API (canal primário), Twilio SMS API (canal de fallback, [ADR-004](./adrs/ADR-004-abstracao-de-canais-e-sms-via-twilio.md), [ADR-013](./adrs/ADR-013-whatsapp-cloud-api-com-fallback-para-sms.md)) e Sentry (monitoramento de exceções). A configuração local padrão registra lembretes em log e vem com o DSN do Sentry vazio.
 
 Os diagramas C4 correspondentes estão disponíveis em:
 - Contexto (C1): [`docs/c4/horalis-c1.puml`](./c4/horalis-c1.puml)
@@ -51,12 +51,13 @@ Dentro do container principal da aplicação Laravel (`app`), a lógica é organ
 | :--- | :--- | :--- |
 | **Painel Web (Blade Controllers)** | Renderização server-side do painel operacional da clínica (login, agenda, agendamentos, pacientes, anexos, profissionais e lista de espera). | `LoginController`, `AgendaController`, `AgendamentoController`, `PacienteController`, `AnexoController`, `ProfissionalController`, `ListaEsperaController` |
 | **API REST v1 (Controllers + Resources)** | Exposição de endpoints JSON versionados sob `/api/v1` para o aplicativo mobile do paciente, com autenticação via tokens Sanctum. | `Api\V1\AuthController`, `Api\V1\HorarioController`, `Api\V1\AgendamentoController`, `AgendamentoResource` |
-| **Middleware e Multi-Tenancy** | Resolução do tenant ativo na requisição (via usuário/paciente autenticado), propagação do contexto e filtragem automática de consultas Eloquent por `tenant_id`. | `IdentificarTenant` (middleware `tenant`), `TenantContext`, `TenantScope`, trait `PertenceAoTenant` |
-| **Domínio de Agenda** | Cálculo de slots disponíveis considerando grade semanal (`disponibilidades`), bloqueios/férias (`bloqueios`), feriados nacionais e agendamentos já existentes. | `App\Domain\Agenda\Disponibilidade`, `Feriados` |
+| **Middleware e Multi-Tenancy** | Resolução do tenant ativo pela identidade autenticada, propagação do contexto e filtragem de consultas Eloquent por `tenant_id`. | `IdentificarTenant` (middleware `tenant`), `TenantContext`, `TenantScope`, trait `BelongsToTenant` |
+| **Domínio de Agenda** | Cálculo de horários livres considerando grade semanal, bloqueios, feriados e agendamentos existentes. | `App\Agenda\Disponibilidade`, `config/feriados.php` |
 | **Gestão de Anexos** | Upload de arquivos clínicos para o Amazon S3 (ou `s3mock` local) com chaves particionadas por tenant e geração de URLs pré-assinadas com validade temporária. | `ArmazenamentoAnexos`, `AnexoController` |
 | **Criptografia LGPD** | Criptografia transparente em repouso para campos sensíveis (`cpf` e `notas_clinicas`) via casts `encrypted` do Eloquent e geração de índice cego determinístico (`cpf_hash`) com HMAC-SHA256. | `HashCpf`, casts `encrypted` em `Paciente` e `Agendamento` |
-| **Eventos e Listeners de Domínio** | Desacoplamento de efeitos colaterais quando o status de um agendamento muda (auditoria em log e notificação de lista de espera em cancelamentos). | `AgendamentoStatusAlterado`, `RegistrarMudancaDeStatus`, `AvisarListaEspera` ([ADR-011](./adrs/ADR-011-eventos-de-dominio-para-mudanca-de-status.md)) |
-| **Motor de Lembretes** | Seleção periódica de agendamentos elegíveis, enfileiramento no Redis e envio resiliente com estratégia de fallback WhatsApp → SMS. | `EnfileirarLembretes` (`lembretes:enfileirar`), `EnviarLembreteAgendamento`, `CanalComFallback`, `CanalWhatsApp`, `CanalTwilioSms` |
+| **Eventos e Listeners de Domínio** | Registro da transição de status em log e atualização das entradas elegíveis da lista de espera em cancelamentos. | `AgendamentoStatusAlterado`, `RegistrarMudancaDeStatus`, `AvisarListaEspera` ([ADR-011](./adrs/ADR-011-eventos-de-dominio-para-mudanca-de-status.md)) |
+
+O `scheduler` roda `EnfileirarLembretes`. O `worker` executa `EnviarLembreteAgendamento` e usa `CanalComFallback`, `WhatsAppCloud` e `SmsTwilio` para selecionar e acionar o canal de entrega.
 
 ---
 
@@ -64,7 +65,7 @@ Dentro do container principal da aplicação Laravel (`app`), a lógica é organ
 
 ### 4.1. Painel Web (Equipe da Clínica)
 
-1. O navegador da equipe envia uma requisição HTTPS ao `nginx` (ALB + Nginx em produção).
+1. O navegador da equipe envia a requisição ao `nginx`. No Compose o acesso é HTTP pela porta 8080. O balanceador de carga de produção está documentado na [ADR-006](./adrs/ADR-006-migracao-de-vps-para-aws.md).
 2. O `nginx` encaminha requisições PHP via FastCGI (`:9000`) ao container `app` (PHP-FPM).
 3. O Laravel recupera a sessão HTTP do **Redis** ([ADR-008](./adrs/ADR-008-sessoes-http-no-redis.md)) e autentica o usuário (`User`).
 4. O middleware `tenant` (`IdentificarTenant`) resolve o `tenant_id` do usuário autenticado e o registra no `TenantContext`.
@@ -75,19 +76,19 @@ Dentro do container principal da aplicação Laravel (`app`), a lógica é organ
 
 ### 4.2. API REST v1 (Aplicativo Mobile do Paciente)
 
-1. O aplicativo mobile envia `POST /api/v1/auth/token` com credenciais do paciente (e-mail/senha ou identificação da clínica) e recebe um bearer token gerado pelo **Laravel Sanctum** ([ADR-005](./adrs/ADR-005-api-rest-v1-com-laravel-sanctum.md)).
+1. O aplicativo mobile envia `POST /api/v1/auth/token` com `email`, `senha` e o slug `clinica`. O campo `dispositivo` é opcional. Após validar as credenciais do paciente naquela clínica, a API emite um bearer token pelo **Laravel Sanctum** ([ADR-005](./adrs/ADR-005-api-rest-v1-com-laravel-sanctum.md)).
 2. Nas requisições subsequentes (`/api/v1/horarios`, `/api/v1/agendamentos`, `DELETE /api/v1/agendamentos/{id}`), o middleware `auth:sanctum` valida o token na tabela `personal_access_tokens`.
 3. O middleware `tenant` (`IdentificarTenant`) identifica o `tenant_id` associado ao paciente autenticado e ativa o `TenantContext`.
-4. Na criação de agendamento (`POST /api/v1/agendamentos`), a operação executa dentro de transação com verificação de disponibilidade e trava pessimista (`lockForUpdate`) para evitar agendamento duplo concorrente.
-5. No cancelamento (`DELETE /api/v1/agendamentos/{id}`), o agendamento tem o status atualizado para cancelado e dispara `AgendamentoStatusAlterado`.
-6. A resposta é serializada em JSON via `AgendamentoResource`.
+4. Na criação de agendamento, a operação usa uma transação e trava o registro do profissional (`lockForUpdate`) antes de verificar a disponibilidade. O campo opcional `reagendar_de` permite criar um novo agendamento e cancelar o anterior na mesma transação.
+5. No cancelamento (`DELETE /api/v1/agendamentos/{id}`), a API responde `204` sem corpo. A transição para cancelado dispara `AgendamentoStatusAlterado`.
+6. As respostas de listagem e criação usam `AgendamentoResource` para serializar agendamentos em JSON.
 
 ### 4.3. Fluxo Assíncrono de Lembretes
 
 1. A cada 10 minutos, o container `scheduler` executa `php artisan lembretes:enfileirar` (`withoutOverlapping()`).
-2. O comando consulta o PostgreSQL em busca de agendamentos futuros elegíveis ainda sem `lembrete_enviado_em` preenchido e despacha jobs `EnviarLembreteAgendamento` para a fila `notificacoes` no **Redis** ([ADR-003](./adrs/ADR-003-lembretes-assincronos-com-redis-e-worker.md)).
-3. O container `worker` consome os jobs da fila `notificacoes`, restaura o contexto do tenant e aciona `CanalComFallback` ([ADR-004](./adrs/ADR-004-abstracao-de-canais-e-sms-via-twilio.md), [ADR-013](./adrs/ADR-013-whatsapp-cloud-api-com-fallback-para-sms.md)).
-4. Se o paciente possui `aceita_whatsapp = true`, o `CanalWhatsApp` envia a mensagem pela **Meta WhatsApp Cloud API**. Em caso de falha ou indisponibilidade do WhatsApp (ou se o paciente não aceita WhatsApp), o `CanalComFallback` realiza fallback automático para o **Twilio SMS API** (`CanalTwilioSms`).
+2. O comando consulta os agendamentos elegíveis por clínica no PostgreSQL, verifica a chave de deduplicação no cache e despacha `EnviarLembreteAgendamento` para a fila `notificacoes` no **Redis** ([ADR-003](./adrs/ADR-003-lembretes-assincronos-com-redis-e-worker.md)).
+3. O container `worker` localiza o agendamento pelo ID, carrega os dados associados e confirma que ele está ativo e ainda sem `lembrete_enviado_em` antes de acionar `CanalComFallback` ([ADR-004](./adrs/ADR-004-abstracao-de-canais-e-sms-via-twilio.md), [ADR-013](./adrs/ADR-013-whatsapp-cloud-api-com-fallback-para-sms.md)).
+4. Nos drivers externos, `WhatsAppCloud` tenta entregar pela **Meta WhatsApp Cloud API** quando o paciente tem telefone e aceita WhatsApp. Se o canal for inelegível ou falhar, `CanalComFallback` tenta `SmsTwilio` para pacientes com telefone. Os drivers locais padrão registram a entrega em log.
 5. Após envio bem-sucedido, o campo `lembrete_enviado_em` é persistido no PostgreSQL; falhas persistentes após 3 tentativas são registradas em `failed_jobs`.
 
 ---
@@ -117,7 +118,7 @@ Todas as tabelas residem no **schema único `public`** do PostgreSQL 16 ([ADR-01
 | `pacientes` | Cadastro de pacientes da clínica | `tenant_id`, **`cpf` (criptografado, tipo `text`)**, **`cpf_hash` (HMAC-SHA256 indexado para busca exata)**, `senha` (acesso à API), `aceita_whatsapp` ([ADR-009](./adrs/ADR-009-criptografia-em-nivel-de-campo-e-hash-cpf.md)). |
 | `agendamentos` | Consultas agendadas | `tenant_id`, `profissional_id`, `paciente_id`, `servico_id`, início/fim, `status`, **`notas_clinicas` (criptografado)**, `lembrete_enviado_em`, `link_teleconsulta`, `convenio`. |
 | `anexos` | Metadados dos arquivos clínicos armazenados no S3 | `tenant_id`, `agendamento_id`, caminho/chave no bucket S3, nome original, tipo MIME ([ADR-007](./adrs/ADR-007-anexos-no-amazon-s3-com-urls-pre-assinadas.md)). |
-| `lista_espera` | Fila de pacientes aguardando encaixe/vaga | `tenant_id`, `paciente_id`, `profissional_id`, `avisado_em`. |
+| `lista_espera` | Fila de pacientes aguardando encaixe/vaga | `tenant_id`, `paciente_id`, `profissional_id`, `servico_id`, `data_desejada`, `avisado_em`. |
 
 ---
 
@@ -152,7 +153,7 @@ Todas as tabelas residem no **schema único `public`** do PostgreSQL 16 ([ADR-01
 | `POST` | `/api/v1/auth/token` | — | `Api\V1\AuthController@store` | Autentica paciente e emite bearer token Sanctum. |
 | `GET` | `/api/v1/horarios` | `auth:sanctum`, `tenant` | `Api\V1\HorarioController@index` | Consulta horários livres de um profissional/serviço. |
 | `GET` | `/api/v1/agendamentos` | `auth:sanctum`, `tenant` | `Api\V1\AgendamentoController@index` | Lista agendamentos do paciente autenticado. |
-| `POST` | `/api/v1/agendamentos` | `auth:sanctum`, `tenant` | `Api\V1\AgendamentoController@store` | Cria novo agendamento para o paciente autenticado. |
+| `POST` | `/api/v1/agendamentos` | `auth:sanctum`, `tenant` | `Api\V1\AgendamentoController@store` | Cria um agendamento e cancela o anterior quando recebe `reagendar_de`. |
 | `DELETE` | `/api/v1/agendamentos/{id}` | `auth:sanctum`, `tenant` | `Api\V1\AgendamentoController@destroy` | Cancela agendamento do paciente autenticado. |
 
 ---
@@ -161,9 +162,9 @@ Todas as tabelas residem no **schema único `public`** do PostgreSQL 16 ([ADR-01
 
 A arquitetura atual foi desenhada para **escala horizontal stateless** na camada de aplicação ([ADR-006](./adrs/ADR-006-migracao-de-vps-para-aws.md)):
 
-- **Aplicação Web/API stateless:** a migração das sessões HTTP para o **Redis** ([ADR-008](./adrs/ADR-008-sessoes-http-no-redis.md)) e dos anexos para o **Amazon S3** ([ADR-007](./adrs/ADR-007-anexos-no-amazon-s3-com-urls-pre-assinadas.md)) eliminou estado local em disco nos containers `app`, permitindo escalar múltiplas réplicas atrás de um Application Load Balancer sem afinidade de sessão (*sticky sessions*).
+- **Aplicação Web/API stateless:** manter as sessões HTTP no **Redis** ([ADR-008](./adrs/ADR-008-sessoes-http-no-redis.md)) e os anexos no **Amazon S3** ([ADR-007](./adrs/ADR-007-anexos-no-amazon-s3-com-urls-pre-assinadas.md)) permite escalar réplicas atrás do balanceador, sem afinidade de sessão.
 - **Escala independente de workers:** o processamento de lembretes é isolado no container `worker` ([ADR-003](./adrs/ADR-003-lembretes-assincronos-com-redis-e-worker.md)), podendo ter sua contagem de réplicas ajustada conforme o volume da fila `notificacoes` no Redis sem impactar a latência das requisições HTTP.
-- **Scheduler único com lock:** o container `scheduler` executa com `withoutOverlapping()` apoiado no Redis, evitando enfileiramento duplicado de lembretes.
+- **Scheduler e deduplicação:** `withoutOverlapping()` com o cache Redis evita sobreposição de execuções. O comando usa `Cache::add()` com uma chave por agendamento, válida por uma hora, para evitar despachos repetidos nesse intervalo.
 - **Banco de dados multi-tenant em schema único:** a consolidação no schema `public` com `tenant_id` ([ADR-010](./adrs/ADR-010-migracao-para-schema-unico-com-tenant-id.md)) eliminou o gargalo de migrations por clínica e a explosão de metadados/catálogos do PostgreSQL, viabilizando o crescimento do número de clínicas com um único ciclo de migrations e pooling de conexões eficiente.
 
 ---
@@ -173,7 +174,7 @@ A arquitetura atual foi desenhada para **escala horizontal stateless** na camada
 - **Autenticação separada por canal:**
   - Painel web usa autenticação de sessão baseada em cookies HTTP-only armazenada no Redis (`auth`).
   - API `/api/v1` usa bearer tokens emitidos pelo Laravel Sanctum (`auth:sanctum`, [ADR-005](./adrs/ADR-005-api-rest-v1-com-laravel-sanctum.md)).
-- **Isolamento Multi-Tenant:** o middleware `IdentificarTenant` define o `TenantContext` a partir da identidade autenticada (usuário ou paciente), e o `TenantScope` aplica automaticamente o filtro `tenant_id` em todas as queries Eloquent dos models com a trait `PertenceAoTenant` ([ADR-010](./adrs/ADR-010-migracao-para-schema-unico-com-tenant-id.md)).
+- **Isolamento Multi-Tenant:** `IdentificarTenant` define o `TenantContext` pela identidade autenticada. Quando o contexto está ativo, o `TenantScope` aplica o filtro `tenant_id` nas consultas Eloquent dos modelos com a trait `BelongsToTenant` ([ADR-010](./adrs/ADR-010-migracao-para-schema-unico-com-tenant-id.md)).
 - **Proteção de Dados Pessoais (LGPD):**
   - `pacientes.cpf` e `agendamentos.notas_clinicas` são criptografados em repouso na camada da aplicação via casts `encrypted` do Laravel ([ADR-009](./adrs/ADR-009-criptografia-em-nivel-de-campo-e-hash-cpf.md)).
   - Buscas exatas por CPF utilizam `pacientes.cpf_hash` calculado com HMAC-SHA256 (`HashCpf`), evitando expor o CPF em texto plano no banco ou em índices.
@@ -184,7 +185,7 @@ A arquitetura atual foi desenhada para **escala horizontal stateless** na camada
 
 ## 9. Observabilidade
 
-- **Rastreamento de erros:** a aplicação integra o **Sentry** (`sentry/sentry-laravel`) para captura e agrupamento de exceções não tratadas nos processos web, API e worker.
+- **Rastreamento de erros:** `app/Exceptions/Handler.php` registra a captura de exceções não tratadas pelo SDK do **Sentry** (`sentry/sentry-laravel`). O envio depende do DSN do ambiente.
 - **Logs estruturados / de aplicação:** eventos relevantes — incluindo transições de status de agendamento via listener `RegistrarMudancaDeStatus` ([ADR-011](./adrs/ADR-011-eventos-de-dominio-para-mudanca-de-status.md)), falhas de entrega de lembretes e acionamento de fallback WhatsApp → SMS — são registrados no log da aplicação (stdout/stderr dos containers).
 - **Health check:** o endpoint `GET /health` retorna HTTP `200` com `{"status": "ok"}` para sondas de disponibilidade do balanceador de carga e orquestrador de containers.
 - **Auditoria de filas:** falhas definitivas de jobs de notificação ficam persistidas na tabela `failed_jobs` do PostgreSQL para inspeção e reprocessamento.
@@ -199,6 +200,6 @@ Os principais riscos técnicos e dívidas arquiteturais observados diretamente n
 2. **Race condition no agendamento pelo painel web:** diferentemente da API v1, o método `AgendamentoController::store` do painel web não utiliza trava pessimista (`lockForUpdate`) dentro de transação ao validar conflito de horário, abrindo margem para agendamento duplo em acessos simultâneos.
 3. **Tokens Sanctum sem expiração configurada:** apesar de a tabela `personal_access_tokens` possuir a coluna `expires_at`, a emissão de tokens na API v1 não define prazo de expiração (`config/sanctum.php` sem TTL obrigatório), aumentando a janela de exposição em caso de vazamento de token.
 4. **Isolamento multi-tenant dependente exclusivamente da camada de aplicação:** a segurança do isolamento no schema `public` depende do uso correto do `TenantScope` e do `TenantContext` ([ADR-010](./adrs/ADR-010-migracao-para-schema-unico-com-tenant-id.md)). Consultas raw (`DB::select`/`DB::table`) ou usos inadvertidos de `withoutGlobalScopes()` sem filtro manual de `tenant_id` podem causar vazamento de dados entre clínicas (não há Row-Level Security no PostgreSQL).
-5. **Feriados móveis congelados em 2019–2020:** a lógica de feriados nacionais usada no cálculo de disponibilidade (`Disponibilidade` / `Feriados`) mantém datas móveis fixas apenas para 2019 e 2020, podendo liberar horários indevidamente em feriados móveis de anos posteriores.
-6. **Listener `AvisarListaEspera` incompleto:** ao cancelar um agendamento, o listener `AvisarListaEspera` apenas registra a intenção em log, sem efetivamente disparar notificação (WhatsApp/SMS) aos pacientes da lista de espera nem atualizar o fluxo de confirmação.
+5. **Feriados móveis congelados em 2019–2020:** `Disponibilidade` lê as datas móveis de `config/feriados.php`, que cobre apenas 2019 e 2020 e pode liberar horários indevidamente em feriados móveis posteriores.
+6. **Marcação de aviso sem entrega:** ao cancelar um agendamento, `AvisarListaEspera` preenche `avisado_em` para as entradas elegíveis e registra a ação em log. O listener usa essa marcação mesmo sem enviar mensagem ao paciente.
 7. **Endpoint `/health` raso:** a rota `GET /health` retorna `{"status": "ok"}` de forma estática sem verificar conectividade real com PostgreSQL, Redis ou S3, podendo mascarar falhas de dependências críticas para o balanceador de carga.

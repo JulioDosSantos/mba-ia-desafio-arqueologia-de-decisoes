@@ -19,6 +19,8 @@ O trabalho foi conduzido no **Antigravity** (Google DeepMind) em arquitetura mul
 | **Autores Especialistas** | 2 subagentes `doc-author` em paralelo | Redação isolada de `docs/adrs/` (13 ADRs + índice) e de `docs/HLD.md` + `docs/c4/horalis-c1..c3.puml`. |
 | **Auditor de QA Independente** | Subagente `research` (contexto limpo) | Conferência cética independente de cada critério de aceite, evidências Git, fidelidade ao `HEAD` e compilação PlantUML. |
 
+Uma revisão posterior no Codex conferiu a documentação com o código e os rastros, corrigiu as divergências encontradas e repetiu a validação dos diagramas.
+
 ---
 
 ## 2. Organização do Trabalho
@@ -77,15 +79,17 @@ vaze para o HLD ou para os diagramas C4.
 - **Evidência que denunciou o erro:** O histórico Git mostra que se tratou de uma refatoração interna para eliminar duplicação entre controllers (`e3b2252` — `refactor: extrai disponibilidade da agenda para um serviço`, `a09664a`, `8cd4f7d`), sem alteração de fronteira arquitetural, contrato externo ou infraestrutura, e sem nenhum rastro de discussão arquitetural em `contexto/`. Pela Regra dos 3 Es do Módulo 7, refatorações internas sem mudança estrutural não devem virar ADR.
 - **Correção feita:** A proposta de `ADR-014` foi removida do conjunto de ADRs (mantendo 13 ADRs puramente arquiteturais) e movida para a seção de candidatos descartados em [docs/adrs/README.md](./docs/adrs/README.md) com a justificativa pelos 3 Es.
 
-### Erro 2 — Formato incompatível nos templates padrão de geração de ADR
-- **O que a IA/templates do curso fariam sem adaptação:** Os prompts de referência do plugin `adrs-management` traduzem status (`Aceita`, `Substituída`) e `Needs Input` para português, adotam datas `DD-MM-AAAA` e omitem hashes de commit nas referências.
-- **Evidência que denunciou o erro:** O cruzamento com os critérios de aceite do desafio exigia status literais em inglês (`Accepted`, `Superseded`, `Rejected`), datas `AAAA-MM-DD`, marcador literal `Needs Input`, termos de relação em inglês (`supersedes`, `superseded by`, `amends`, `amended by`, `depends on`, `relates to`) e validação mecânica de cada hash via `git cat-file -e`.
-- **Correção feita:** Os prompts dos subagentes autores foram adaptados para fixar metadados em inglês, datas ISO verificadas contra commits/rastros e caminhos limpos sem sufixo `:linha`, garantindo 100% de aprovação na auditoria automatizada.
+### Erro 2 — Caminhos e nomes de classes incorretos no HLD e no C4
 
-### Erro 3 — Divergência de narrativa sobre a motivação da unificação do banco (`ADR-010`)
-- **O que poderia induzir erro:** Uma leitura superficial do Slack `#geral` (`contexto/slack/geral.md`, `2023-10-17`) traz a afirmação de Helena Duarte de que *"a unificação do banco foi pra economizar no RDS"*.
-- **Evidência que denunciou o erro:** A ata contemporânea da decisão (`contexto/atas/2022-05-20-reuniao-tenancy.md`) e o postmortem (`docs/postmortems/2022-04-12-deploy-travado.md`) provam que o motivo real foi o travamento de 5h30 nas migrations em 380 schemas e o estado misto em deploy, registrando explicitamente que a redução de custo no RDS foi apenas um efeito colateral.
-- **Correção feita:** A divergência foi documentada explicitamente na [ADR-010](./docs/adrs/ADR-010-migracao-para-schema-unico-com-tenant-id.md), adotando a ata de `2022-05-20` como fonte primária.
+- **O que a IA escreveu:** O HLD da primeira versão, no commit `fdf6f67`, citava `App\Domain\Agenda\Disponibilidade` e a trait `PertenceAoTenant`. O C3 repetia o nome incorreto da trait.
+- **Evidência:** [Disponibilidade.php](./app/Agenda/Disponibilidade.php) declara `App\Agenda\Disponibilidade`, e os modelos usam a trait declarada em [BelongsToTenant.php](./app/Tenancy/BelongsToTenant.php).
+- **Correção:** A revisão alinhou os nomes e as responsabilidades no HLD e no C3 ao código.
+
+### Erro 3 — AWS ECS/Fargate atribuído a uma fonte que não o menciona
+
+- **O que a IA escreveu:** O HLD da primeira versão, no commit `fdf6f67`, afirmava que a arquitetura de produção usava ECS/Fargate e atribuía a informação à ADR-006.
+- **Evidência:** A [ADR-006](./docs/adrs/ADR-006-migracao-de-vps-para-aws.md) e o [registro de 7 de junho de 2021 no Slack](./contexto/slack/arquitetura.md) sustentam a migração para AWS, RDS e ElastiCache. O [Compose](./docker-compose.yml) descreve o ambiente local.
+- **Correção:** O HLD agora registra a infraestrutura sustentada pelos rastros e identifica a topologia do Compose como desenvolvimento.
 
 ---
 

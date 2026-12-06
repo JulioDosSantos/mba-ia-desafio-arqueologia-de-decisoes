@@ -11,7 +11,7 @@ Person(paciente, "Paciente", "Usuário final das clínicas.")
 System_Ext(mobile_app, "App Mobile do Paciente", "Aplicativo móvel externo que consome a API REST /api/v1.")
 System_Ext(whatsapp, "Meta WhatsApp Cloud API", "Canal primário de envio de lembretes.")
 System_Ext(twilio, "Twilio SMS API", "Canal de fallback para envio de lembretes via SMS.")
-System_Ext(s3, "Amazon S3 / s3mock", "Bucket privado para armazenamento de anexos clínicos (s3mock em dev, Amazon S3 em produção).")
+System_Ext(amazon_s3, "Amazon S3", "Bucket privado para armazenamento de anexos clínicos em produção.")
 System_Ext(sentry, "Sentry", "Serviço externo de monitoramento de erros.")
 
 System_Boundary(horalis_boundary, "Plataforma Horalis") {
@@ -21,28 +21,31 @@ System_Boundary(horalis_boundary, "Plataforma Horalis") {
     Container(scheduler, "Agendador (scheduler)", "PHP 8.2 / Laravel Scheduler", "Executa lembretes:enfileirar a cada 10 minutos com proteção withoutOverlapping().")
     ContainerDb(postgres, "Banco de Dados (postgres)", "PostgreSQL 16", "Armazena dados multi-tenant no schema único public com tenant_id, campos criptografados e cpf_hash.")
     ContainerDb(redis, "Cache, Sessões e Filas (redis)", "Redis 7", "Armazena sessões HTTP, filas de jobs (notificacoes, default) e locks do scheduler.")
+    ContainerDb(s3mock, "Armazenamento de Objetos Local (s3)", "Adobe S3Mock 4.7", "Serviço do Docker Compose que emula a API de objetos do Amazon S3 em desenvolvimento.")
 }
 
-Rel(equipe, nginx, "Acessa o painel web da clínica", "HTTPS")
+Rel(equipe, nginx, "Acessa o painel web da clínica", "HTTP no Compose (:8080)")
 Rel(paciente, mobile_app, "Interage com agendamentos", "Interface Mobile")
-Rel(mobile_app, nginx, "Chama endpoints da API REST /api/v1", "HTTPS/JSON")
+Rel(mobile_app, nginx, "Chama endpoints da API REST /api/v1", "HTTP/JSON no Compose (:8080)")
 
 Rel(nginx, app, "Encaminha requisições PHP", "FastCGI/TCP :9000")
 
 Rel(app, postgres, "Lê e grava entidades no schema public (com TenantScope)", "PDO/PostgreSQL :5432")
 Rel(app, redis, "Lê e grava sessões HTTP e cache", "RESP/TCP :6379")
-Rel(app, s3, "Faz upload de anexos e gera URLs pré-assinadas", "HTTPS/S3 API")
-Rel(equipe, s3, "Realiza download direto via URL pré-assinada", "HTTPS")
-Rel(app, sentry, "Envia exceções da camada Web/API", "HTTPS/JSON")
+Rel(app, amazon_s3, "Armazena anexos em produção", "HTTPS/S3 API")
+Rel(equipe, amazon_s3, "Baixa anexos em produção por URL pré-assinada", "HTTPS")
+Rel(app, s3mock, "Armazena anexos em desenvolvimento", "HTTP/S3 API :9090")
+Rel(equipe, s3mock, "Baixa anexos em desenvolvimento por URL pré-assinada", "HTTP :9090")
+Rel(app, sentry, "Envia exceções da camada Web/API quando configurado", "HTTPS")
 
 Rel(scheduler, postgres, "Consulta agendamentos elegíveis para lembrete", "PDO/PostgreSQL :5432")
 Rel(scheduler, redis, "Enfileira jobs EnviarLembreteAgendamento e gerencia lock", "RESP/TCP :6379")
 
 Rel(worker, redis, "Consome jobs das filas notificacoes e default", "RESP/TCP :6379")
 Rel(worker, postgres, "Lê dados do agendamento e grava lembrete_enviado_em / failed_jobs", "PDO/PostgreSQL :5432")
-Rel(worker, whatsapp, "Envia lembrete via WhatsApp (canal primário)", "HTTPS/JSON")
-Rel(worker, twilio, "Envia lembrete via SMS (fallback)", "HTTPS/REST")
-Rel(worker, sentry, "Envia exceções de processamento assíncrono", "HTTPS/JSON")
+Rel(worker, whatsapp, "Envia lembrete pelo driver WhatsApp (canal primário)", "HTTPS/JSON")
+Rel(worker, twilio, "Envia lembrete pelo driver SMS (fallback)", "HTTPS/REST")
+Rel(worker, sentry, "Envia exceções de processamento assíncrono quando configurado", "HTTPS")
 
 Rel(whatsapp, paciente, "Entrega lembrete de consulta", "WhatsApp")
 Rel(twilio, paciente, "Entrega lembrete de consulta", "SMS")

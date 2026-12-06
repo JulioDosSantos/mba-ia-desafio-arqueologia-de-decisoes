@@ -29,7 +29,7 @@ Adotar o padrão de **eventos de domínio internos do Laravel** para mudanças d
 ### Consequências Positivas
 
 - Desacoplamento entre a lógica de transição de status e os efeitos colaterais, evitando crescimento desordenado dos controllers web e da API.
-- Extensibilidade comprovada: em novembro de 2023 (`3f24942`), o aviso à lista de espera em cancelamentos foi acoplado via novo listener (`AvisarListaEspera`) sem alterar os pontos que alteram o status.
+- Extensibilidade comprovada: em novembro de 2023 (`3f24942`), a marcação das entradas da lista de espera em cancelamentos foi acoplada via novo listener (`AvisarListaEspera`) sem alterar os pontos que alteram o status.
 
 ### Consequências Negativas
 
