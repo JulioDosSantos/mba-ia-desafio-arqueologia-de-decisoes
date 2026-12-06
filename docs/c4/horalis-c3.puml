@@ -1,0 +1,56 @@
+@startuml
+!include <C4/C4_Component.puml>
+
+LAYOUT_WITH_LEGEND()
+
+title Diagrama de Componentes (C3) - Container Aplicação Laravel (app) - Horalis (HEAD)
+
+Container(nginx, "Nginx", "Nginx 1.27 Alpine", "Proxy reverso HTTP/HTTPS.")
+ContainerDb(postgres, "Banco de Dados (postgres)", "PostgreSQL 16", "Schema único public com tenant_id.")
+ContainerDb(redis, "Cache, Sessões e Filas (redis)", "Redis 7", "Sessões HTTP, filas e locks.")
+System_Ext(s3, "Amazon S3 / s3mock", "Armazenamento de anexos clínicos.")
+System_Ext(whatsapp, "Meta WhatsApp Cloud API", "Canal primário de lembretes.")
+System_Ext(twilio, "Twilio SMS API", "Canal de fallback SMS.")
+System_Ext(sentry, "Sentry", "Monitoramento de erros.")
+
+Container_Boundary(app_boundary, "Aplicação Laravel (PHP 8.2 / Laravel 10)") {
+    Component(web_controllers, "Painel Web (Blade Controllers)", "Laravel Controllers + Blade", "LoginController, AgendaController, AgendamentoController, PacienteController, AnexoController, ProfissionalController, ListaEsperaController e /health.")
+    Component(api_controllers, "API REST v1 (Controllers + Resources)", "Laravel API + Sanctum", "Api\\V1\\AuthController, HorarioController, AgendamentoController e AgendamentoResource sob /api/v1.")
+    Component(tenancy, "Middleware e Multi-Tenancy", "Middleware + Global Scope", "IdentificarTenant, TenantContext, TenantScope e trait PertenceAoTenant para isolamento por tenant_id.")
+    Component(agenda_domain, "Domínio de Agenda", "Domain Services", "Disponibilidade e Feriados: calcula horários livres considerando grade semanal, bloqueios e agendamentos.")
+    Component(anexos_svc, "Gestão de Anexos", "Storage Service", "ArmazenamentoAnexos: upload para bucket privado S3 e emissão de URLs pré-assinadas temporárias.")
+    Component(lgpd_crypto, "Criptografia LGPD", "Security / Eloquent Casts", "HashCpf (HMAC-SHA256 para busca exata) e casts encrypted para pacientes.cpf e agendamentos.notas_clinicas.")
+    Component(eventos, "Eventos e Listeners", "Laravel Events", "AgendamentoStatusAlterado com listeners RegistrarMudancaDeStatus e AvisarListaEspera.")
+    Component(lembretes, "Motor de Lembretes", "Commands + Jobs + Canais", "EnfileirarLembretes, EnviarLembreteAgendamento, CanalComFallback, CanalWhatsApp e CanalTwilioSms.")
+}
+
+Rel(nginx, web_controllers, "Encaminha requisições do painel web e /health", "FastCGI/TCP :9000")
+Rel(nginx, api_controllers, "Encaminha requisições /api/v1/*", "FastCGI/TCP :9000")
+
+Rel(web_controllers, tenancy, "Resolve e aplica contexto do tenant autenticado", "In-process / Middleware")
+Rel(api_controllers, tenancy, "Resolve e aplica contexto do tenant via Sanctum", "In-process / Middleware")
+
+Rel(web_controllers, agenda_domain, "Consulta disponibilidade de horários", "In-process")
+Rel(api_controllers, agenda_domain, "Consulta horários livres e valida conflitos", "In-process")
+
+Rel(web_controllers, anexos_svc, "Faz upload e gera URL pré-assinada de anexos", "In-process")
+Rel(web_controllers, lgpd_crypto, "Criptografa CPF/notas e busca por cpf_hash", "In-process")
+Rel(api_controllers, lgpd_crypto, "Acessa dados protegidos do paciente", "In-process")
+
+Rel(web_controllers, eventos, "Dispara AgendamentoStatusAlterado ao mudar status", "In-process / Event Bus")
+Rel(api_controllers, eventos, "Dispara AgendamentoStatusAlterado ao cancelar", "In-process / Event Bus")
+
+Rel(tenancy, postgres, "Aplica WHERE tenant_id = ? nas consultas Eloquent", "PDO/PostgreSQL :5432")
+Rel(web_controllers, redis, "Persiste e lê sessões HTTP", "RESP/TCP :6379")
+Rel(anexos_svc, s3, "Envia objetos e assina URLs temporárias", "HTTPS/S3 API")
+
+Rel(lembretes, postgres, "Consulta agendamentos elegíveis e marca lembrete_enviado_em", "PDO/PostgreSQL :5432")
+Rel(lembretes, redis, "Enfileira e consome jobs na fila notificacoes", "RESP/TCP :6379")
+Rel(lembretes, whatsapp, "Envia lembrete (canal primário)", "HTTPS/JSON")
+Rel(lembretes, twilio, "Envia lembrete SMS (fallback)", "HTTPS/REST")
+
+Rel(web_controllers, sentry, "Reporta exceções", "HTTPS/JSON")
+Rel(api_controllers, sentry, "Reporta exceções", "HTTPS/JSON")
+Rel(lembretes, sentry, "Reporta exceções de jobs", "HTTPS/JSON")
+
+@enduml

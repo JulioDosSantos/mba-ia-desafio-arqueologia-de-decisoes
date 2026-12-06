@@ -1,0 +1,32 @@
+@startuml
+!include <C4/C4_Context.puml>
+
+LAYOUT_WITH_LEGEND()
+
+title Diagrama de Contexto (C1) - Plataforma Horalis (HEAD)
+
+Person(equipe, "Equipe da Clínica", "Recepcionistas, profissionais de saúde e gestores que operam a agenda, pacientes, anexos e lista de espera.")
+Person(paciente, "Paciente", "Pessoa que consulta horários, agenda/cancela consultas pelo aplicativo mobile e recebe lembretes.")
+
+System(horalis, "Horalis", "Plataforma SaaS multi-tenant de gestão de agenda para clínicas médicas e odontológicas (Laravel 10 / PHP 8.2).")
+
+System_Ext(mobile_app, "App Mobile do Paciente", "Aplicativo móvel externo utilizado pelos pacientes para autoatendimento via API REST /api/v1.")
+System_Ext(whatsapp, "Meta WhatsApp Cloud API", "Serviço externo primário para envio de lembretes de agendamento via WhatsApp.")
+System_Ext(twilio, "Twilio SMS API", "Serviço externo de fallback para envio de lembretes via SMS.")
+System_Ext(s3, "Amazon S3", "Armazenamento de objetos em nuvem para anexos clínicos (exames e receitas) com URLs pré-assinadas.")
+System_Ext(sentry, "Sentry", "Plataforma externa de monitoramento e rastreamento de exceções da aplicação.")
+
+Rel(equipe, horalis, "Gerencia agenda, pacientes, anexos e lista de espera", "HTTPS / Navegador Web")
+Rel(paciente, mobile_app, "Consulta horários, agenda e cancela consultas", "Interface Mobile")
+Rel(mobile_app, horalis, "Consome endpoints de autenticação, horários e agendamentos", "HTTPS / JSON (API REST /api/v1)")
+
+Rel(horalis, whatsapp, "Envia lembretes de consulta (canal primário)", "HTTPS / JSON")
+Rel(horalis, twilio, "Envia lembretes por SMS (fallback)", "HTTPS / REST")
+Rel(whatsapp, paciente, "Entrega lembrete de consulta", "WhatsApp")
+Rel(twilio, paciente, "Entrega lembrete de consulta", "SMS")
+
+Rel(horalis, s3, "Armazena anexos e gera URLs pré-assinadas", "HTTPS / S3 API")
+Rel(equipe, s3, "Baixa anexos via URL pré-assinada temporária", "HTTPS")
+Rel(horalis, sentry, "Reporta exceções e erros de execução", "HTTPS / JSON")
+
+@enduml
